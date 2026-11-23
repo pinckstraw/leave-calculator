@@ -156,7 +156,7 @@
     <div id="year-summary"></div>
   </div>
   <div class="card" id="card-period-summary" style="display:none">
-    <div class="card-title"><span>🌸</span> 生理假（曆年制）</div>
+    <div class="card-title"><span>🌸</span> <span id="period-card-title">生理假</span></div>
     <div id="period-summary"></div>
   </div>
   <div class="card">
@@ -722,6 +722,8 @@ function renderPeriodSummary(){
   const el=document.getElementById('period-summary');
   if(!el) return;
   const p=calcPeriodBalance();
+  const t=document.getElementById('period-card-title');
+  if(t) t.textContent = '生理假（'+(p.mode==='anniversary'?'週年制':'曆年制')+'）';
   const dh=p.dailyHours;
   const fpOver = p.halfPay > 0;
   el.innerHTML=`
@@ -736,7 +738,7 @@ function renderPeriodSummary(){
     <div class="year-row"><span class="label">${p.month} 月可用</span><span class="value" style="color:var(--p2)">${p.monthRemain} 小時${p.monthRemain===0?'（已用完）':''}</span></div>
     <div class="year-row"><span class="label">本月已用</span><span class="value">${p.usedMonth} / ${p.monthQuota} 小時</span></div>
     <div class="year-row"><span class="label">本年度已用</span><span class="value">${fmtDH(p.usedYear,dh)}（${p.usedYear} 小時）</span></div>
-    <div class="year-row"><span class="label">不併入病假剩餘</span><span class="value">${fmtDH(p.freeRemain,dh)} / ${p.freeDays} 天</span></div>
+    ${(p.fpDays>0 && p.freeDays===p.fpDays)?'':`<div class="year-row"><span class="label">不併入病假剩餘</span><span class="value">${fmtDH(p.freeRemain,dh)} / ${p.freeDays} 天</span></div>`}
     ${p.sickHours>0?`<div class="year-row"><span class="label">已併入病假</span><span class="value" style="color:#cc3355">${fmtDH(p.sickHours,dh)}</span></div>`:''}
     <div class="year-info" style="margin-top:10px">年度區間：${formatDate(p.periodStart)} ～ ${formatDate(p.periodEnd)}${p.mode==='anniversary'?'（週年制，同特休）':'（曆年制）'}</div>
     <div class="warn-note">每月可請 1 日。本年度前 ${p.freeDays} 天不併入病假，超過的部分併入病假計算（不扣特休）。${p.fpDays>0?`生理假與病假合併 ${p.fpDays} 天內薪資照給，超過給付半薪 — 本系統只記生理假，另有病假請自行併計。`:''}</div>`;

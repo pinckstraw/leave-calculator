@@ -296,6 +296,26 @@
     <button class="btn btn-secondary" onclick="saveSettings()" style="margin-bottom:0">儲存設定</button>
   </div>
 
+  <!-- 通關密語 -->
+  <div class="card">
+    <div class="card-title"><span>🔑</span> 通關密語</div>
+    <div class="form-row">
+      <input type="password" class="form-input" id="s-key" placeholder="至少 4 個字" autocomplete="off">
+      <div style="font-size:11px;color:var(--sub);margin-top:6px;line-height:1.6;">
+        第一次輸入的密語會變成通關密語，家裡每個人用同一組。沒有密語的人看不到任何紀錄。
+      </div>
+    </div>
+    <button class="btn btn-primary" onclick="saveKey()" style="margin-bottom:0">輸入密語並同步</button>
+    <details id="change-key-box" style="margin-top:14px;font-size:13px;color:var(--sub);">
+      <summary style="cursor:pointer;font-weight:600;">更改通關密語</summary>
+      <div class="form-row" style="margin-top:10px">
+        <input type="password" class="form-input" id="s-newkey" placeholder="新的通關密語（至少 4 個字）" autocomplete="off">
+      </div>
+      <button class="btn btn-secondary" onclick="changeKey()" style="margin-bottom:0">更改密語</button>
+      <div style="font-size:11px;margin-top:6px;line-height:1.6;">改好後，其他手機要重新輸入新密語。</div>
+    </details>
+  </div>
+
   <!-- 多次留職停薪 -->
   <div class="card">
     <div class="card-title"><span>🛑</span> 留職停薪紀錄</div>
@@ -382,38 +402,51 @@ async function fetchWithTimeout(url, options = {}, timeout = FETCH_TIMEOUT) {
 
 // 統一的錯誤訊息
 function errMsg(e, fallback) {
+  if (e && (e.message === 'BAD_KEY' || e.message === 'NO_KEY')) return '🔒 通關密語不對，請到設定重新輸入';
   return (e && e.message === 'TIMEOUT') ? '⏱️ 連線逾時，本機已儲存' : fallback;
 }
 
 async function loadFromSheets() {
   const user = getUserName();
-  // 網址後面自動帶上名字，例如：?user=政樵
-  const res = await fetchWithTimeout(`${GAS_URL}?user=${encodeURIComponent(user)}`);
+  const key = getKey();
+  if (!key) throw new Error('NO_KEY');
+  // 網址後面自動帶上名字和通關密語
+  const res = await fetchWithTimeout(`${GAS_URL}?user=${encodeURIComponent(user)}&key=${encodeURIComponent(key)}`);
   if (!res.ok) throw new Error('API 讀取失敗');
   return await res.json();
 }
 
+// 通關密語存在這支手機，每次讀寫都帶給後台檢查
+function getKey(){try{return localStorage.getItem('lc_key')||'';}catch(e){return '';}}
+function setKey(k){try{localStorage.setItem('lc_key',k);}catch(e){}}
+async function postGas(body){
+  const res = await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify(Object.assign({ key: getKey() }, body)) });
+  let r = null; try { r = await res.json(); } catch(e) {}
+  if (r && r.ok === false) throw new Error(r.error || 'SAVE_FAILED');
+  return r;
+}
+
 async function saveSettingsToSheets(d) {
   // 儲存設定時，直接用設定表單填寫的名字 (d.name)
-  await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ action: 'saveSettings', data: d, user: d.name }) });
+  await postGas({ action: 'saveSettings', data: d, user: d.name });
 }
 
 async function saveLoaToSheets(loaPeriods) {
   const user = getData().name;
   if(!user || user==='員工') { showToast('⚠️ 請先在設定填寫姓名'); return; }
-  await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ action: 'saveLoa', data: loaPeriods, user }) });
+  await postGas({ action: 'saveLoa', data: loaPeriods, user });
 }
 
 async function savePeriodLeavesToSheets(list) {
   const user = getData().name;
   if(!user || user==='員工') { showToast('⚠️ 請先在設定填寫姓名'); return; }
-  await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ action: 'savePeriodLeaves', data: list, user }) });
+  await postGas({ action: 'savePeriodLeaves', data: list, user });
 }
 
 async function saveLeavesToSheets(leaves) {
   const user = getData().name;
   if(!user || user==='員工') { showToast('⚠️ 請先在設定填寫姓名'); return; }
-  await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ action: 'saveLeaves', data: leaves, user }) });
+  await postGas({ action: 'saveLeaves', data: leaves, user });
 }
 
 // ── LOCAL BACKUP ──────────────────────────────────────────────────────────────
@@ -435,6 +468,7 @@ async function init_loadData(isManual = false){
 
   try{
     const fresh = await loadFromSheets();
+    if (fresh && fresh.keyError) throw new Error('BAD_KEY');
     // 向下相容：舊格式 loaStart/loaEnd → 轉成 loaPeriods
     if(!fresh.loaPeriods && (fresh.loaStart||fresh.loaEnd)){
       fresh.loaPeriods = [{id:1,start:fresh.loaStart||'',end:fresh.loaEnd||'',note:''}];
@@ -452,9 +486,16 @@ async function init_loadData(isManual = false){
   }catch(e){
     console.error(e);
     const isTimeout = (e && e.message === 'TIMEOUT');
+    const keyErr = (e && (e.message === 'BAD_KEY' || e.message === 'NO_KEY'));
     const backup = loadLocalBackup();
 
-    if(backup){
+    if(keyErr){
+      // 密語不對：清掉這支手機上的紀錄，只留姓名
+      _data = {name:(backup&&backup.name)||'員工',hireDate:'2020-11-02',dailyHours:8,leaveType:'anniversary',enablePeriod:0,periodFreeDays:3,fullPayDays:7,loaPeriods:[],leaves:[],periodLeaves:[]};
+      saveLocalBackup(_data);
+      setSyncBadge('err','🔒 需要通關密語');
+      showToast(getKey() ? '🔒 通關密語不對，請到設定重新輸入' : '🔒 請到設定輸入通關密語');
+    }else if(backup){
       _data = backup;
       setSyncBadge('err','⚠️ 離線');
       showToast(isTimeout ? '⏱️ 連線逾時，離線顯示上次的資料' : '⚠️ 離線顯示上次的資料');
@@ -469,6 +510,26 @@ async function init_loadData(isManual = false){
     fillSettingsForm();
     renderLoaForm();
   }
+}
+
+async function saveKey(){
+  const k=document.getElementById('s-key').value.trim();
+  if(k.length<4){showToast('通關密語至少 4 個字');return;}
+  setKey(k); document.getElementById('s-key').value='';
+  _data=null; await init_loadData(true);
+}
+async function changeKey(){
+  const nk=document.getElementById('s-newkey').value.trim();
+  if(nk.length<4){showToast('新密語至少 4 個字');return;}
+  if(!getKey()){showToast('請先輸入目前的通關密語');return;}
+  showLoading('更改密語中…');
+  try{
+    await postGas({action:'changeKey',newKey:nk});
+    setKey(nk); document.getElementById('s-newkey').value='';
+    document.getElementById('change-key-box').open=false;
+    showToast('🔑 通關密語已更改');
+  }catch(e){showToast(errMsg(e,'⚠️ 更改失敗，請檢查網路'));}
+  finally{hideLoading();}
 }
 
 async function forceSync(){_data=null;await init_loadData(true);}

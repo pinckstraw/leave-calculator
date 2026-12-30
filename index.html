@@ -323,6 +323,7 @@
     <details id="change-key-box" style="margin-top:14px;font-size:13px;color:var(--sub);">
       <summary style="cursor:pointer;font-weight:600;">更改通關密語</summary>
       <div class="form-row" style="margin-top:10px">
+        <input type="password" class="form-input" id="s-curkey" placeholder="目前的通關密語" autocomplete="off" style="margin-bottom:8px">
         <input type="password" class="form-input" id="s-newkey" placeholder="新的通關密語（至少 4 個字）" autocomplete="off">
       </div>
       <button class="btn btn-secondary" onclick="changeKey()" style="margin-bottom:0">更改密語</button>
@@ -455,7 +456,7 @@ async function postGas(body){
   }
 }
 async function postGasRaw(body){
-  const res = await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify(Object.assign({}, body, { key: getKey() })) });
+  const res = await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify(Object.assign({}, body, { key: body.key || getKey() })) });
   let r = null; try { r = await res.json(); } catch(e) {}
   if (r && r.ok === false) throw new Error(r.error || 'SAVE_FAILED');
   return r;
@@ -561,16 +562,18 @@ async function saveKey(){
   _data=null; _keyRetry=true; await init_loadData(true);
 }
 async function changeKey(){
+  const cur=document.getElementById('s-curkey').value.trim();
   const nk=document.getElementById('s-newkey').value.trim();
+  if(!cur){showToast('請輸入目前的通關密語');return;}
   if(nk.length<4){showToast('新密語至少 4 個字');return;}
-  if(!getKey()){showToast('請先輸入目前的通關密語');return;}
   showLoading('更改密語中…');
   try{
-    await postGas({action:'changeKey',newKey:nk});
-    setKey(nk); document.getElementById('s-newkey').value='';
+    // 要輸入目前的密語才能改，這台記住的密語不算數
+    await postGas({action:'changeKey',key:cur,newKey:nk});
+    setKey(nk); document.getElementById('s-newkey').value=''; document.getElementById('s-curkey').value='';
     document.getElementById('change-key-box').open=false;
     showToast('🔑 通關密語已更改');
-  }catch(e){showToast(errMsg(e,'⚠️ 更改失敗，請檢查網路'));}
+  }catch(e){showToast(e&&e.message==='BAD_KEY'?'🔒 目前的通關密語不對':errMsg(e,'⚠️ 更改失敗，請檢查網路'));}
   finally{hideLoading();}
 }
 

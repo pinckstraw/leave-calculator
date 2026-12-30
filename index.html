@@ -55,6 +55,9 @@
 
   /* CARD */
   .card{background:white;border-radius:18px;padding:18px;box-shadow:var(--shadow);margin-bottom:14px;}
+  html.no-scroll,html.no-scroll body{overflow:hidden;}
+  #key-pop{display:none;position:fixed;inset:0;z-index:998;background:rgba(0,0,0,0.35);align-items:center;justify-content:center;padding:20px;overscroll-behavior:contain;}
+  #key-pop .card{width:100%;max-width:360px;margin:0;}
   .card-title{font-size:12px;font-weight:700;letter-spacing:2px;color:var(--sub);text-transform:uppercase;margin-bottom:14px;display:flex;align-items:center;gap:6px;}
   .card-title span{font-size:16px;}
 
@@ -123,6 +126,17 @@
 <div id="loading-overlay">
   <div class="spinner"></div>
   <div id="loading-msg">與 Google Sheets 同步中…</div>
+</div>
+
+<!-- 通關密語換了：跳出來請輸入新的，這台裝置會記住 -->
+<div id="key-pop">
+  <div class="card">
+    <div class="card-title"><span>🔑</span> <span id="key-pop-title">通關密語已更換，請輸入新的</span></div>
+    <input type="password" class="form-input" id="key-pop-input" placeholder="至少 4 個字" autocomplete="off">
+    <div id="key-pop-err" style="display:none;color:#e5484d;font-size:13px;margin-top:6px;">密語不對，請再試一次</div>
+    <button class="btn btn-primary" onclick="submitKeyPop()" style="margin-top:12px;margin-bottom:8px">確定</button>
+    <button class="btn btn-secondary" onclick="closeKeyPop()" style="margin-bottom:0">取消</button>
+  </div>
 </div>
 
 <div class="header">
@@ -402,7 +416,7 @@ async function fetchWithTimeout(url, options = {}, timeout = FETCH_TIMEOUT) {
 
 // 統一的錯誤訊息
 function errMsg(e, fallback) {
-  if (e && (e.message === 'BAD_KEY' || e.message === 'NO_KEY')) return '🔒 通關密語不對，請到設定重新輸入';
+  if (e && (e.message === 'BAD_KEY' || e.message === 'NO_KEY')) return '🔒 通關密語不對，資料先存在這台裝置';
   return (e && e.message === 'TIMEOUT') ? '⏱️ 連線逾時，本機已儲存' : fallback;
 }
 
@@ -419,8 +433,29 @@ async function loadFromSheets() {
 // 通關密語存在這支手機，每次讀寫都帶給後台檢查
 function getKey(){try{return localStorage.getItem('lc_key')||'';}catch(e){return '';}}
 function setKey(k){try{localStorage.setItem('lc_key',k);}catch(e){}}
+// 密語不對時沒存上去的資料先留在這台裝置，輸入新密語後自動補存
+function getPending(){try{return JSON.parse(localStorage.getItem('lc_pending')||'{}')||{};}catch(e){return {};}}
+function setPending(p){try{if(Object.keys(p).length)localStorage.setItem('lc_pending',JSON.stringify(p));else localStorage.removeItem('lc_pending');}catch(e){}}
+async function flushPending(){
+  const p=getPending();
+  for(const a of Object.keys(p)){ await postGasRaw(p[a]); delete p[a]; setPending(p); }
+}
 async function postGas(body){
-  const res = await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify(Object.assign({ key: getKey() }, body)) });
+  const act=body.action;
+  try{
+    const r=await postGasRaw(body);
+    if(act!=='changeKey'){const p=getPending(); if(p[act]){delete p[act]; setPending(p);}}
+    return r;
+  }catch(e){
+    if(e && e.message==='BAD_KEY' && act!=='changeKey'){
+      const p=getPending(); const b=Object.assign({},body); delete b.key; p[act]=b; setPending(p);
+      if(getKey()) openKeyPop();
+    }
+    throw e;
+  }
+}
+async function postGasRaw(body){
+  const res = await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify(Object.assign({}, body, { key: getKey() })) });
   let r = null; try { r = await res.json(); } catch(e) {}
   if (r && r.ok === false) throw new Error(r.error || 'SAVE_FAILED');
   return r;
@@ -467,8 +502,14 @@ async function init_loadData(isManual = false){
   setSyncBadge('busy','⏳ 同步中');
 
   try{
-    const fresh = await loadFromSheets();
+    let fresh = await loadFromSheets();
     if (fresh && fresh.keyError) throw new Error('BAD_KEY');
+    // 密語對了：先把之前沒存上去的資料補存，再讀一次最新的
+    if (Object.keys(getPending()).length) {
+      await flushPending();
+      fresh = await loadFromSheets();
+      if (fresh && fresh.keyError) throw new Error('BAD_KEY');
+    }
     // 向下相容：舊格式 loaStart/loaEnd → 轉成 loaPeriods
     if(!fresh.loaPeriods && (fresh.loaStart||fresh.loaEnd)){
       fresh.loaPeriods = [{id:1,start:fresh.loaStart||'',end:fresh.loaEnd||'',note:''}];
@@ -482,6 +523,7 @@ async function init_loadData(isManual = false){
     saveLocalBackup(_data);
     setSyncBadge('ok','✅ 已同步');
     updateLastSyncTime();
+    _keyRetry = false;
     if(isManual) showToast('🔄 已重新同步');
   }catch(e){
     console.error(e);
@@ -494,7 +536,7 @@ async function init_loadData(isManual = false){
       _data = {name:(backup&&backup.name)||'員工',hireDate:'2020-11-02',dailyHours:8,leaveType:'anniversary',enablePeriod:0,periodFreeDays:3,fullPayDays:7,loaPeriods:[],leaves:[],periodLeaves:[]};
       saveLocalBackup(_data);
       setSyncBadge('err','🔒 需要通關密語');
-      showToast(getKey() ? '🔒 通關密語不對，請到設定重新輸入' : '🔒 請到設定輸入通關密語');
+      if(getKey()) openKeyPop(); else showToast('🔒 請到設定輸入通關密語');
     }else if(backup){
       _data = backup;
       setSyncBadge('err','⚠️ 離線');
@@ -516,7 +558,7 @@ async function saveKey(){
   const k=document.getElementById('s-key').value.trim();
   if(k.length<4){showToast('通關密語至少 4 個字');return;}
   setKey(k); document.getElementById('s-key').value='';
-  _data=null; await init_loadData(true);
+  _data=null; _keyRetry=true; await init_loadData(true);
 }
 async function changeKey(){
   const nk=document.getElementById('s-newkey').value.trim();
@@ -530,6 +572,30 @@ async function changeKey(){
     showToast('🔑 通關密語已更改');
   }catch(e){showToast(errMsg(e,'⚠️ 更改失敗，請檢查網路'));}
   finally{hideLoading();}
+}
+
+// ── 通關密語換了的提示框 ─────────────────────────────────────────────────────
+let _keyRetry = false;
+function openKeyPop(){
+  const pop=document.getElementById('key-pop'); if(!pop) return;
+  const er=document.getElementById('key-pop-err'); er.textContent='密語不對，請再試一次'; er.style.display=_keyRetry?'':'none';
+  document.getElementById('key-pop-title').textContent=_keyRetry?'請輸入通關密語':'通關密語已更換，請輸入新的';
+  pop.style.display='flex'; document.documentElement.classList.add('no-scroll');
+  const i=document.getElementById('key-pop-input'); i.value=''; setTimeout(()=>i.focus(),50);
+}
+function closeKeyPop(){
+  _keyRetry=false;
+  document.getElementById('key-pop').style.display='none';
+  document.documentElement.classList.remove('no-scroll');
+}
+async function submitKeyPop(){
+  const k=document.getElementById('key-pop-input').value.trim();
+  if(k.length<4){ const er=document.getElementById('key-pop-err'); er.textContent='至少 4 個字'; er.style.display=''; return; }
+  setKey(k);
+  document.getElementById('key-pop').style.display='none';
+  document.documentElement.classList.remove('no-scroll');
+  _keyRetry=true; _data=null;
+  await init_loadData(true);
 }
 
 async function forceSync(){_data=null;await init_loadData(true);}
